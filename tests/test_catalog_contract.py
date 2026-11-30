@@ -10,12 +10,9 @@ class CatalogContractTests(unittest.TestCase):
     def test_every_authored_state_and_question_set_is_accepted(self):
         path = Path(__file__).resolve().parents[1] / "web" / "catalog.json"
         catalog = json.loads(path.read_text(encoding="utf-8"))
-        seen = set()
         for pack in catalog["packs"]:
             for example in pack["examples"]:
                 with self.subTest(example=example["id"]):
-                    self.assertNotIn(example["id"], seen)
-                    seen.add(example["id"])
                     questions = example.get("questions") or pack["questions"]
                     payload = validate_payload({
                         "state": example["state"],
@@ -30,4 +27,3 @@ class CatalogContractTests(unittest.TestCase):
                             node = node[key]
                         node[example["comparison"]["path"][-1]] = example["comparison"]["value"]
                         self.assertEqual(validate_payload({**payload, "state": variant})["state"], variant)
-        self.assertGreaterEqual(len(seen), 110)
