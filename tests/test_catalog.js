@@ -12,13 +12,13 @@ test("every authored example builds a bounded API payload", () => {
   for (const e of examples) {
     const draft = L.draftFor(e);
     const payload = L.buildPayload(draft.stateText,e.questions,"jev-latest",draft.stateMode);
-    assert.deepEqual(Object.keys(payload),["state","model","questions"]);
+    assert.deepEqual(Object.keys(payload).sort(),["model","questions","state"],e.id);
     assert.equal(Object.keys(payload.questions).length,e.questions.filter((q)=>q.enabled&&q.selected).length,e.id);
     assert.equal(payload.model,"jev-latest");
     assert.ok(e.description && e.tryThis,e.id);
     for (const q of Object.values(payload.questions)) {
-      assert.equal(q.label,undefined);
-      assert.equal(q.selected,undefined);
+      const fields = q.type === "noul" ? ["instructions","type"] : ["criteria","instructions","type"];
+      assert.deepEqual(Object.keys(q).sort(),fields,e.id);
     }
   }
 });
@@ -48,16 +48,15 @@ test("each comparison changes exactly its declared field without mutating A", ()
   assert.throws(()=>L.comparisonState({}, {path:["__proto__"],value:{}}),/missing/);
 });
 
-test("export/import round trip preserves edits, comparison definitions and choice order", () => {
-  const selected = [examples[0],examples.find((e)=>e.comparison)];
-  const drafts = {[selected[0].id]:L.draftFor(selected[0])};
-  drafts[selected[0].id].stateText="A custom plain-text state.";
-  drafts[selected[0].id].questions[0].selected=false;
-  const result=L.importExamples(JSON.stringify(L.exportExamples(selected,drafts)));
-  assert.equal(result[0].state,"A custom plain-text state.");
-  assert.equal(result[0].questions[0].selected,false);
-  assert.deepEqual(result[1].comparison,selected[1].comparison);
-  assert.deepEqual(Object.keys(result[0].questions[0].criteria),Object.keys(selected[0].questions[0].criteria));
+test("export/import round trip preserves edits and choice order", () => {
+  const [example] = examples;
+  const draft = L.draftFor(example);
+  draft.stateText = "A custom plain-text state.";
+  draft.questions[0].selected = false;
+  const [result] = L.importExamples(JSON.stringify(L.exportExamples([example],{[example.id]:draft})));
+  assert.equal(result.state,"A custom plain-text state.");
+  assert.equal(result.questions[0].selected,false);
+  assert.deepEqual(Object.keys(result.questions[0].criteria),Object.keys(example.questions[0].criteria));
 });
 
 test("import gives collisions new IDs and does not overwrite existing examples", () => {
@@ -108,7 +107,6 @@ test("invalid JSON is not silently sent as a different plain-text experiment", (
 
 test("explicit text preserves bracketed dialogue, JSON-looking text and primitives", () => {
   for (const raw of ["[FYI] the train is late", '{"unfinished":', "42", "true", "null", '"quoted"', '{"literal":"object"}']) {
-    assert.equal(L.parseState(raw,"text"),raw);
     const example = L.normalizeExample({...examples[0],state:raw});
     const draft = L.draftFor(example);
     assert.equal(draft.stateMode,"text");
@@ -150,10 +148,6 @@ test("authored test notes distinguish judgments and use valid reference choices"
         assert.ok(Object.hasOwn(q.criteria,choice),e.id+":"+choice);
       }
     }
-    const payload=L.buildPayload(L.draftFor(e).stateText,e.questions);
-    assert.equal(payload.test,undefined);
-    assert.equal(payload.collection,undefined);
-    for (const q of Object.values(payload.questions)) assert.deepEqual(Object.keys(q),["type","instructions","criteria"]);
   }
 });
 

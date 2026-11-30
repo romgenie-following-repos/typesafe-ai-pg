@@ -1,29 +1,15 @@
 from __future__ import annotations
 
+from io import BytesIO
 import json
 import unittest
 from urllib.error import HTTPError
 
 from server import (
     UpstreamError,
-    build_typesafe_request,
     call_typesafe,
     validate_payload,
 )
-
-
-class FakeResponse:
-    def __init__(self, body: dict) -> None:
-        self.body = json.dumps(body).encode("utf-8")
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_args):
-        return False
-
-    def read(self, _limit: int) -> bytes:
-        return self.body
 
 
 class ServerContractTests(unittest.TestCase):
@@ -40,11 +26,6 @@ class ServerContractTests(unittest.TestCase):
                 "urgent": {"type": "noul", "instructions": "Is this urgent?"},
             },
         }
-
-    def test_validation_keeps_the_documented_typesafe_shape(self):
-        normalized = validate_payload(self.payload)
-        self.assertEqual(normalized["model"], "jev-latest")
-        self.assertEqual(normalized["questions"]["intent"]["criteria"]["question"], "seeking information")
 
     def test_validation_rejects_empty_question_set(self):
         with self.assertRaisesRegex(ValueError, "Select at least one"):
@@ -65,31 +46,38 @@ class ServerContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "choice names must be unique"):
             validate_payload(self.payload)
 
-    def test_noncolliding_keys_are_still_trimmed(self):
-        self.payload["questions"] = {" intent ": self.payload["questions"]["intent"]}
-        self.payload["questions"][" intent "]["criteria"] = {" yes ": "First", " no ": "Second"}
-        result = validate_payload(self.payload)
-        self.assertEqual(list(result["questions"]), ["intent"])
-        self.assertEqual(list(result["questions"]["intent"]["criteria"]), ["yes", "no"])
-
-    def test_request_has_bearer_auth_but_no_key_in_body(self):
-        request = build_typesafe_request(self.payload, "secret-value", "https://example.test/run")
-        self.assertEqual(request.get_header("Authorization"), "Bearer secret-value")
-        self.assertEqual(request.get_header("Content-type"), "application/json")
-        self.assertNotIn(b"secret-value", request.data)
-
-    def test_call_uses_injected_opener_and_returns_json(self):
-        captured = {}
+    def test_validated_payload_reaches_provider_with_key_only_in_header(self):
+        key = "test-key"
+        endpoint = "https://example.test/run"
+        choice = self.payload["questions"]["intent"]
+        payload = {
+            **self.payload,
+            "model": " jev-latest ",
+            "questions": {
+                " intent ": {**choice, "criteria": {
+                    " question ": " seeking information ",
+                    " bait ": " trying to provoke ",
+                }},
+                "urgent": self.payload["questions"]["urgent"],
+            },
+        }
+        answer = {"model": "jev-1.13.0", "answers": {"urgent": {"type": "noul", "noul": 0.25}}}
+        calls = []
 
         def opener(request, timeout):
-            captured["request"] = request
-            captured["timeout"] = timeout
-            return FakeResponse({"model": "jev-1.13.0", "answers": {}})
+            calls.append((request, timeout))
+            return BytesIO(json.dumps(answer).encode("utf-8"))
 
-        result = call_typesafe(self.payload, api_key="test-key", api_url="https://example.test/run", opener=opener)
-        self.assertEqual(result["model"], "jev-1.13.0")
-        self.assertEqual(captured["timeout"], 45)
-        self.assertEqual(captured["request"].get_header("Authorization"), "Bearer test-key")
+        result = call_typesafe(validate_payload(payload), api_key=key, api_url=endpoint, opener=opener)
+        self.assertEqual(result, answer)
+        self.assertEqual(len(calls), 1)
+        request, timeout = calls[0]
+        self.assertEqual(timeout, 45)
+        self.assertEqual((request.full_url, request.get_method()), (endpoint, "POST"))
+        self.assertEqual(request.get_header("Authorization"), f"Bearer {key}")
+        self.assertEqual(request.get_header("Content-type"), "application/json")
+        self.assertNotIn(key.encode("utf-8"), request.data)
+        self.assertEqual(json.loads(request.data), self.payload)
 
     def test_call_fails_clearly_without_a_key(self):
         with self.assertRaises(UpstreamError) as raised:
@@ -106,24 +94,13 @@ class ServerContractTests(unittest.TestCase):
                 401,
                 "unauthorized",
                 {},
-                FakeHTTPErrorBody(b'{"detail":"invalid test-key credential"}'),
+                BytesIO(b'{"detail":"invalid test-key credential"}'),
             )
 
         with self.assertRaises(UpstreamError) as raised:
             call_typesafe(self.payload, api_key=key, api_url="https://example.test/run", opener=opener)
         self.assertEqual(raised.exception.status, 401)
         self.assertNotIn(key, raised.exception.message)
-
-
-class FakeHTTPErrorBody:
-    def __init__(self, body: bytes) -> None:
-        self.body = body
-
-    def read(self, _limit: int) -> bytes:
-        return self.body
-
-    def close(self) -> None:
-        return None
 
 
 if __name__ == "__main__":
